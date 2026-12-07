@@ -55,12 +55,14 @@ class LanPeer {
     required this.port,
     required this.lastSeen,
     this.manual = false,
+    this.directSource,
   });
   final String fingerprint, name;
   final InternetAddress address;
   final int port;
   final DateTime lastSeen;
   final bool manual;
+  final InternetAddress? directSource;
   Uri get link => Uri(
         scheme: 'vocechat-transfer',
         host: address.address,
@@ -206,6 +208,44 @@ class LanTransferEngine extends ChangeNotifier {
   RawDatagramSocket? _discovery;
   Timer? _announce;
   final _peers = <String, LanPeer>{};
+  final _directPeers = <String, LanPeer>{};
+  InternetAddress? _directOwner;
+  LanPeer? directPeer(String fingerprint) => _directPeers[fingerprint];
+  LanPeer? lanPeer(String fingerprint) => _peers[fingerprint];
+  InternetAddress? _directSource;
+  int _prefix = 0;
+
+  void setDirectRoute(String? source, int prefix, String? owner) {
+    final address = source == null ? null : InternetAddress.tryParse(source);
+    _directSource = address != null &&
+            isPrivateLanAddress(address, allowLoopback: allowLoopback) &&
+            prefix > 0 &&
+            prefix <= 32
+        ? address
+        : null;
+    _prefix = prefix;
+    _directPeers.clear();
+    _peers.removeWhere(
+        (_, peer) => !peer.manual && _onDirectSubnet(peer.address));
+    _directOwner = owner == null ? null : InternetAddress.tryParse(owner);
+    if (_directOwner != null && !_onDirectSubnet(_directOwner!)) {
+      _directOwner = null;
+    }
+    _publish();
+  }
+
+  bool _onDirectSubnet(InternetAddress peer) {
+    final local = _directSource;
+    if (local == null || peer.type != InternetAddressType.IPv4) return false;
+    for (var bit = 0; bit < _prefix; bit++) {
+      final index = bit ~/ 8, mask = 128 >> (bit % 8);
+      if ((local.rawAddress[index] & mask) != (peer.rawAddress[index] & mask)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   final received = <LanReceivedFile>[];
 
   /// Files acknowledged by the receiver during the latest outgoing batch.
@@ -224,8 +264,8 @@ class LanTransferEngine extends ChangeNotifier {
   bool _discoveryEnabled = true;
   bool get busy => _working;
   int get port => _server!.port;
-  List<LanPeer> get peers =>
-      _peers.values.toList()..sort((a, b) => a.name.compareTo(b.name));
+  List<LanPeer> get peers => {..._peers, ..._directPeers}.values.toList()
+    ..sort((a, b) => a.name.compareTo(b.name));
 
   static String certificateFingerprint(String pem) => sha256
       .convert(base64Decode(pem.replaceAll(RegExp(r'-----[^-]+-----|\s'), '')))
@@ -338,22 +378,32 @@ class LanTransferEngine extends ChangeNotifier {
     _peers.removeWhere(
       (_, peer) => !peer.manual && now.difference(peer.lastSeen).inSeconds > 8,
     );
-    final data = utf8.encode(
-      jsonEncode({
-        'protocol': 'vocechat-lan-1',
-        'id': fingerprint,
-        'name': name,
-        'port': port,
-      }),
-    );
+    _directPeers
+        .removeWhere((_, peer) => now.difference(peer.lastSeen).inSeconds > 8);
+    final data = _announcement();
     for (final address in [InternetAddress('239.77.18.1'), ...broadcasts]) {
-      try {
-        _discovery?.send(data, address, discoveryPort);
-      } catch (_) {}
+      _announceTo(data, address);
     }
+    final owner = _directOwner;
+    if (owner != null) _announceTo(_announcement(direct: 'hello'), owner);
     _notify();
   }
 
+  void _announceTo(List<int> data, InternetAddress address) {
+    try {
+      _discovery?.send(data, address, discoveryPort);
+    } on SocketException {/* Interface may have disappeared. */}
+  }
+
+  List<int> _announcement({String? direct}) => utf8.encode(
+        jsonEncode({
+          'protocol': 'vocechat-lan-1',
+          if (direct != null) 'direct': direct,
+          'id': fingerprint,
+          'name': name,
+          'port': port,
+        }),
+      );
   void _acceptPacket(Datagram packet) {
     if (_closed ||
         !_discoveryEnabled ||
@@ -373,15 +423,30 @@ class LanTransferEngine extends ChangeNotifier {
           value['port'] > 65535) {
         return;
       }
-      addPeer(
-        LanPeer(
-          fingerprint: value['id'],
-          name: _alias(value['name']),
-          address: packet.address,
-          port: value['port'],
-          lastSeen: DateTime.now(),
-        ),
+      final direct = value['direct'];
+      if (direct != null && !_onDirectSubnet(packet.address)) return;
+      final peer = LanPeer(
+        directSource: direct == null ? null : _directSource,
+        fingerprint: value['id'],
+        name: _alias(value['name']),
+        address: packet.address,
+        port: value['port'],
+        lastSeen: DateTime.now(),
       );
+      if (direct == null) {
+        if (!_onDirectSubnet(packet.address)) addPeer(peer);
+      } else if (direct == 'hello' ||
+          (direct == 'reply' && packet.address == _directOwner)) {
+        if (!_directPeers.containsKey(peer.fingerprint) &&
+            _directPeers.length >= 64) {
+          return;
+        }
+        _directPeers[peer.fingerprint] = peer;
+        if (direct == 'hello') {
+          _announceTo(_announcement(direct: 'reply'), packet.address);
+        }
+        _notify();
+      }
     } catch (_) {}
   }
 
@@ -410,13 +475,76 @@ class LanTransferEngine extends ChangeNotifier {
     if (!isPrivateLanAddress(peer.address, allowLoopback: allowLoopback)) {
       throw const LanTransferException('network');
     }
-    return HttpClient(context: SecurityContext(withTrustedRoots: false))
+    final emptyTrust = SecurityContext(withTrustedRoots: false);
+    bool pinned(X509Certificate certificate) =>
+        sha256.convert(certificate.der).toString() == peer.fingerprint;
+    final client = HttpClient(context: emptyTrust)
       ..connectionTimeout = const Duration(seconds: 10)
       ..autoUncompress = false
+      ..findProxy = ((_) => 'DIRECT')
       ..badCertificateCallback = (certificate, host, port) =>
           host == peer.address.address &&
           port == peer.port &&
-          sha256.convert(certificate.der).toString() == peer.fingerprint;
+          pinned(certificate);
+    final source = peer.directSource;
+    if (source != null) {
+      client.connectionFactory = (uri, proxy, proxyPort) async {
+        if (source != _directSource ||
+            !_onDirectSubnet(peer.address) ||
+            uri.scheme != 'https' ||
+            uri.host != peer.address.address ||
+            uri.port != peer.port) {
+          throw const LanTransferException('network');
+        }
+        final connecting = await Socket.startConnect(peer.address, peer.port,
+            sourceAddress: source);
+        Socket? established;
+        final encrypted = connecting.socket.then((socket) async {
+          established = socket;
+          try {
+            // The receiver verifies the TCP source address in the pinned TLS probe.
+            final tls = await SecureSocket.secure(socket,
+                host: uri.host, context: emptyTrust, onBadCertificate: pinned);
+            debugPrint(
+                'VoceTransfer: direct TLS connected using group interface address');
+            return tls;
+          } catch (_) {
+            socket.destroy();
+            rethrow;
+          }
+        });
+        return ConnectionTask.fromSocket(encrypted, () {
+          connecting.cancel();
+          established?.destroy();
+        });
+      };
+    }
+    return client;
+  }
+
+  Future<bool> verifyDirect(LanPeer peer) async {
+    if (peer.directSource == null || peer.directSource != _directSource) {
+      return false;
+    }
+    final client = _http(peer);
+    try {
+      final request = await client
+          .headUrl(_uri(peer, '/v1/direct-route'))
+          .timeout(const Duration(seconds: 3));
+      request.headers.set('X-Voce-Direct-Source', peer.directSource!.address);
+      request.followRedirects = false;
+      final response =
+          await request.close().timeout(const Duration(seconds: 3));
+      await response.drain<void>();
+      return response.statusCode == 204 ||
+          // r16 has no probe endpoint; a pinned TLS response on the bound link proves reachability.
+          response.statusCode == 401;
+    } catch (error) {
+      debugPrint('VoceTransfer: direct probe failed (${error.runtimeType})');
+      return false;
+    } finally {
+      client.close(force: true);
+    }
   }
 
   Uri _uri(LanPeer peer, String path) => Uri(
@@ -516,6 +644,9 @@ class LanTransferEngine extends ChangeNotifier {
         );
       }
       total = descriptions.fold(0, (a, b) => a + b.size);
+      debugPrint(peer.directSource == null
+          ? 'VoceTransfer: LAN file offer'
+          : 'VoceTransfer: Direct file offer');
       client = _client = _http(peer);
       final id = _outgoingId = _nonce(), token = _outgoingToken = offerToken;
       sessionId = id;
@@ -615,6 +746,15 @@ class LanTransferEngine extends ChangeNotifier {
           remote == null ||
           !isPrivateLanAddress(remote, allowLoopback: allowLoopback)) {
         await _reply(request.response, 403);
+        return;
+      }
+      if (request.method == 'HEAD' && request.uri.path == '/v1/direct-route') {
+        request.response.statusCode = _directSource != null &&
+                _onDirectSubnet(remote) &&
+                request.headers.value('X-Voce-Direct-Source') == remote.address
+            ? 204
+            : 409;
+        await request.response.close();
         return;
       }
       final parts = request.uri.pathSegments;

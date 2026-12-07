@@ -5,6 +5,27 @@ import 'lan_transfer.dart';
 class OutgoingTransferQueue {
   final files = <File>[];
 
+  static const directThresholdBytes = 32 * 1024 * 1024;
+
+  Future<LanPeer?> choosePeer({
+    required LanPeer? Function() findLan,
+    required Future<LanPeer?> Function()? connectDirect,
+  }) async {
+    if (connectDirect == null) return findLan();
+    if (findLan() != null) {
+      var bytes = 0;
+      for (final file in files) {
+        bytes += await file.length();
+        if (bytes >= directThresholdBytes) break;
+      }
+      if (bytes < directThresholdBytes) {
+        final lan = findLan();
+        if (lan != null) return lan;
+      }
+    }
+    return await connectDirect() ?? findLan();
+  }
+
   Future<void> send(LanTransferEngine engine, LanPeer peer) async {
     if (engine.busy || files.isEmpty) return;
     final batch = List<File>.of(files);

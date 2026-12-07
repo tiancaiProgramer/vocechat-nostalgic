@@ -1676,6 +1676,15 @@ class AppL10nZh extends AppL10n {
       '两台设备都打开“文件传输”，并连接同一 Wi-Fi。无法发现时，可复制对方的连接信息来添加设备。';
 
   @override
+  String get directConnecting => '正在建立 Wi-Fi 直连…';
+
+  @override
+  String get directPermissionHint => 'Wi-Fi 直连需要设备发现权限，仍可使用局域网传输。';
+
+  @override
+  String get directUnavailable => 'Wi-Fi 直连暂不可用，请检查 WLAN、系统定位及对方的快传页面。';
+
+  @override
   String get localTransferNoDevices => '正在查找附近设备…';
 
   @override

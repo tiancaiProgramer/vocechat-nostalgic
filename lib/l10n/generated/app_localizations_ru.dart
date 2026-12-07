@@ -1773,6 +1773,17 @@ class AppL10nRu extends AppL10n {
       'Open File transfer on both devices and connect them to the same Wi-Fi. If discovery is blocked, add the other device using its connection information.';
 
   @override
+  String get directConnecting => 'Connecting via Wi-Fi Direct…';
+
+  @override
+  String get directPermissionHint =>
+      'Nearby device permission is needed for Wi-Fi Direct. LAN transfer is available.';
+
+  @override
+  String get directUnavailable =>
+      'Wi-Fi Direct unavailable. Check Wi-Fi, Location and the other device’s transfer screen.';
+
+  @override
   String get localTransferNoDevices => 'Looking for nearby devices…';
 
   @override

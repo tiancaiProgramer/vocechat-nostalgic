@@ -16,6 +16,7 @@ import java.util.concurrent.Executors
 
 internal class LocalTransferBridge(private val context: Context, messenger: BinaryMessenger) {
     private val channel = MethodChannel(messenger, "chat.voce/local_transfer")
+    private val direct = WifiDirectTransfer(context, messenger)
     private val worker = Executors.newSingleThreadExecutor()
     private val main = Handler(Looper.getMainLooper())
     private var multicast: WifiManager.MulticastLock? = null
@@ -70,5 +71,5 @@ internal class LocalTransferBridge(private val context: Context, messenger: Bina
     }
     fun timedOut() { if (!disposed) channel.invokeMethod("stopped", null) }
     private fun releaseMulticast() { multicast?.let { if (it.isHeld) it.release() }; multicast = null }
-    fun dispose() { disposed = true; releaseMulticast(); channel.setMethodCallHandler(null); worker.shutdownNow() }
+    fun dispose() { disposed = true; direct.dispose(); releaseMulticast(); channel.setMethodCallHandler(null); worker.shutdownNow() }
 }

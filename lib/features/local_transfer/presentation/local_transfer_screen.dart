@@ -6,6 +6,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:permission_handler/permission_handler.dart';
 import 'package:path_provider/path_provider.dart';
 import 'dart:convert';
 
@@ -37,6 +38,52 @@ class _LocalTransferScreenState extends ConsumerState<LocalTransferScreen>
     with WidgetsBindingObserver {
   LanTransferEngine? _engine;
   LocalTransferIdentity? _identity;
+  static const _direct = MethodChannel('chat.voce/wifi_direct');
+  Map<String, String> _nearby = {};
+  String? _connecting;
+  bool _pairing = false;
+  String? _directHint;
+
+  Future<void> _startDirect(LanTransferEngine engine) async {
+    if (!Platform.isAndroid) return;
+    try {
+      final sdk = await _direct.invokeMethod<int>('sdk') ?? 0;
+      if (sdk == 0 || !mounted || _engine != engine) return;
+      final permission = sdk >= 33
+          ? Permission.nearbyWifiDevices
+          : Permission.locationWhenInUse;
+      final granted = await permission.request();
+      if (!mounted || _engine != engine) return;
+      if (!granted.isGranted) {
+        setState(() => _directHint = AppL10n.of(context).directPermissionHint);
+        return;
+      }
+      _direct.setMethodCallHandler((call) async {
+        if (!mounted || _engine != engine) return;
+        if (call.method == 'peers') {
+          setState(
+              () => _nearby = Map<String, String>.from(call.arguments as Map));
+        }
+        if (call.method == 'route') {
+          final route = call.arguments as Map?;
+          engine.setDirectRoute(route?['source'] as String?,
+              route?['prefix'] as int? ?? 0, route?['owner'] as String?);
+        }
+      });
+      await _direct.invokeMethod(
+          'start', {'id': engine.fingerprint, 'name': engine.name});
+      if (mounted && _engine == engine) {
+        await _direct.invokeMethod('visible', _discoveryWanted == true);
+      }
+    } on MissingPluginException {
+      return;
+    } on PlatformException {
+      if (mounted && _engine == engine) {
+        setState(() => _directHint = AppL10n.of(context).directUnavailable);
+      }
+    }
+  }
+
   String? _error;
   bool _loading = true, _picking = false, _leaving = false;
   bool? _discoveryWanted;
@@ -105,6 +152,7 @@ class _LocalTransferScreenState extends ConsumerState<LocalTransferScreen>
       _locations = locations;
       _engine = engine;
       engine.addListener(_changed);
+      unawaited(_startDirect(engine));
       localTransferChannel.setMethodCallHandler((call) async {
         if (call.method == 'stopped') await _engine?.cancel();
       });
@@ -136,6 +184,9 @@ class _LocalTransferScreenState extends ConsumerState<LocalTransferScreen>
     _engine?.setDiscoveryEnabled(visible);
     if (_engine != null && _discoveryWanted != visible) {
       _discoveryWanted = visible;
+      unawaited(_direct
+          .invokeMethod<void>('visible', visible)
+          .catchError((Object _) {}));
       unawaited(
         localTransferChannel.invokeMethod(
             'discovery', {'enabled': visible}).catchError((Object _) {}),
@@ -153,6 +204,8 @@ class _LocalTransferScreenState extends ConsumerState<LocalTransferScreen>
     _engine?.removeListener(_changed);
     _engine?.dispose();
     _releaseShare();
+    _direct.setMethodCallHandler(null);
+    unawaited(_direct.invokeMethod<void>('stop').catchError((Object _) {}));
     localTransferChannel.setMethodCallHandler(null);
     unawaited(
       localTransferChannel.invokeMethod(
@@ -173,17 +226,78 @@ class _LocalTransferScreenState extends ConsumerState<LocalTransferScreen>
     }
   }
 
-  Future<void> _send(LanPeer peer) async {
+  Future<LanPeer?> _directEndpoint(LanTransferEngine engine, String id) async {
+    if (!mounted || _engine != engine || engine.busy) return null;
+    final ready = engine.directPeer(id);
+    if (ready != null && await engine.verifyDirect(ready)) return ready;
+    if (!_nearby.containsKey(id)) return null;
+    setState(() => _pairing = true);
+    try {
+      await _direct
+          .invokeMethod<void>('connect', id)
+          .timeout(const Duration(seconds: 45));
+      final wait = Stopwatch()..start();
+      while (mounted &&
+          _engine == engine &&
+          !engine.busy &&
+          wait.elapsed < const Duration(seconds: 8)) {
+        final peer = engine.directPeer(id);
+        if (peer != null && await engine.verifyDirect(peer)) return peer;
+        await Future<void>.delayed(const Duration(milliseconds: 250));
+      }
+    } on PlatformException catch (error) {
+      if (error.code == 'unconfirmed') {
+        throw const LanTransferException('rejected');
+      }
+      // A LAN endpoint may still be available before the file offer.
+    } on TimeoutException {
+      await _direct.invokeMethod<void>('cancel').catchError((Object _) {});
+      throw const LanTransferException('rejected');
+    } finally {
+      if (mounted && _engine == engine) setState(() => _pairing = false);
+    }
+    if (mounted && _engine == engine) {
+      await _direct.invokeMethod<void>('cancel').catchError((Object _) {});
+    }
+    return null;
+  }
+
+  Future<void> _send(String fingerprint) async {
     final engine = _engine;
-    if (engine == null || engine.busy || _selected.isEmpty) return;
-    await _queue.send(engine, peer);
-    if (!mounted || _engine != engine) return;
-    setState(() {});
-    if (_selected.isEmpty) _releaseShare();
+    if (engine == null ||
+        engine.busy ||
+        _picking ||
+        _connecting != null ||
+        _selected.isEmpty) {
+      return;
+    }
+    setState(() => _connecting = fingerprint);
+    try {
+      final directAvailable = engine.directPeer(fingerprint) != null ||
+          _nearby.containsKey(fingerprint);
+      final peer = await _queue.choosePeer(
+        findLan: () => engine.lanPeer(fingerprint),
+        connectDirect:
+            directAvailable ? () => _directEndpoint(engine, fingerprint) : null,
+      );
+      if (!mounted || _engine != engine || engine.busy) return;
+      if (peer == null) {
+        _message(AppL10n.of(context).directUnavailable);
+        return;
+      }
+      await _queue.send(engine, peer);
+      if (mounted && _engine == engine && _selected.isEmpty) _releaseShare();
+    } on LanTransferException catch (error) {
+      if (mounted) _message(_failure(AppL10n.of(context), error.code));
+    } on FileSystemException {
+      if (mounted) _message(AppL10n.of(context).localTransferFileError);
+    } finally {
+      if (mounted) setState(() => _connecting = null);
+    }
   }
 
   Future<void> _pick() async {
-    if (_picking || _engine?.busy == true) return;
+    if (_picking || _connecting != null || _engine?.busy == true) return;
     setState(() => _picking = true);
     try {
       final result = await FilePicker.platform.pickFiles(
@@ -470,6 +584,11 @@ class _LocalTransferScreenState extends ConsumerState<LocalTransferScreen>
       }
     });
     final offer = engine?.incoming;
+    final devices = {
+      for (final p in engine?.peers ?? <LanPeer>[]) p.fingerprint: p.name,
+      ..._nearby
+    };
+
     return PopScope(
       canPop: engine?.busy != true,
       onPopInvokedWithResult: (didPop, result) {
@@ -530,17 +649,16 @@ class _LocalTransferScreenState extends ConsumerState<LocalTransferScreen>
                                           overflow: TextOverflow.ellipsis,
                                           style: const TextStyle(
                                               fontWeight: FontWeight.w600)),
-                                      Text(
-                                          _identity!.addresses.isEmpty
-                                              ? l.localTransferNetworkError
-                                              : _identity!.addresses
-                                                  .map((a) => a.address)
-                                                  .join(' · '),
-                                          maxLines: 1,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: TextStyle(
-                                              fontSize: 12,
-                                              color: AppTokens.gray500)),
+                                      if (_identity!.addresses.isNotEmpty)
+                                        Text(
+                                            _identity!.addresses
+                                                .map((a) => a.address)
+                                                .join(' · '),
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: TextStyle(
+                                                fontSize: 12,
+                                                color: AppTokens.gray500)),
                                     ])),
                                 IconButton(
                                     visualDensity: VisualDensity.compact,
@@ -660,8 +778,11 @@ class _LocalTransferScreenState extends ConsumerState<LocalTransferScreen>
                                       tapTargetSize:
                                           MaterialTapTargetSize.shrinkWrap,
                                     ),
-                                    onPressed:
-                                        engine.busy || _picking ? null : _pick,
+                                    onPressed: engine.busy ||
+                                            _connecting != null ||
+                                            _picking
+                                        ? null
+                                        : _pick,
                                     icon: const Icon(Icons.attach_file),
                                     label: Text(l.localTransferChooseFiles),
                                   ),
@@ -683,11 +804,12 @@ class _LocalTransferScreenState extends ConsumerState<LocalTransferScreen>
                                   ),
                                   trailing: IconButton(
                                     icon: const Icon(Icons.close, size: 18),
-                                    onPressed: engine.busy
-                                        ? null
-                                        : () => setState(
-                                              () => _selected.removeAt(i),
-                                            ),
+                                    onPressed:
+                                        engine.busy || _connecting != null
+                                            ? null
+                                            : () => setState(
+                                                  () => _selected.removeAt(i),
+                                                ),
                                   ),
                                 ),
                               const Divider(height: 12),
@@ -713,23 +835,42 @@ class _LocalTransferScreenState extends ConsumerState<LocalTransferScreen>
                                   ),
                                 ],
                               ),
-                              if (engine.peers.isEmpty)
+                              if (_directHint != null) Text(_directHint!),
+                              if (devices.isEmpty)
                                 Padding(
                                   padding: const EdgeInsets.symmetric(
                                     vertical: 4,
                                   ),
                                   child: Text(l.localTransferNoDevices),
                                 ),
-                              for (final peer in engine.peers)
+                              for (final device in devices.entries)
                                 ListTile(
                                   contentPadding: EdgeInsets.zero,
                                   leading: const Icon(Icons.devices_outlined),
-                                  title: Text(safeText(peer.name)),
-                                  subtitle: Text(peer.address.address),
+                                  title: Text(safeText(device.value)),
+                                  subtitle: Text(_pairing &&
+                                          _connecting == device.key
+                                      ? l.directConnecting
+                                      : _nearby.containsKey(device.key) ||
+                                              engine.directPeer(device.key) !=
+                                                  null
+                                          ? [
+                                              if (engine.lanPeer(device.key) !=
+                                                  null)
+                                                'Wi-Fi',
+                                              'Wi-Fi Direct'
+                                            ].join(' · ')
+                                          : engine
+                                                  .lanPeer(device.key)
+                                                  ?.address
+                                                  .address ??
+                                              ''),
                                   trailing: TextButton(
-                                    onPressed: engine.busy || _selected.isEmpty
+                                    onPressed: engine.busy ||
+                                            _connecting != null ||
+                                            _selected.isEmpty
                                         ? null
-                                        : () => _send(peer),
+                                        : () => _send(device.key),
                                     child: Text(l.actionSend),
                                   ),
                                 ),

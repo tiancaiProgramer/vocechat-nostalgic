@@ -2,15 +2,19 @@
 
 新版 VoceChat 功能底座，保留旧版 Android 页面风格。
 
-当前版本：**0.3.35-r14**（内部构建号 3135）。Android 应用 ID：`com.privoce.vocechatclient.legacyui`。
+当前版本：**0.3.35-r17**（内部构建号 3138）。Android 应用 ID：`com.privoce.vocechatclient.legacyui`。
 
 后续对外版本使用 `-rN` 依次递增，内部构建号继续递增；见[版本命名规则](docs/versioning.md)。
 
 ## 安装
 
-从 [r14发行版](https://github.com/tiancaiProgramer/vocechat-nostalgic/releases/tag/v0.3.35-r14) 下载 ARM64 APK；[发布说明](docs/releases/0.3.35-r14.md)列明已验证、未测试和已知问题。支持 Android 7.0 及以上版本。
+从 [r17 发行版](https://github.com/tiancaiProgramer/vocechat-nostalgic/releases/tag/v0.3.35-r17) 下载 ARM64 APK。操作和实测范围见 [r17 发布说明](docs/releases/0.3.35-r17.md)。支持 Android 7.0 及以上版本。
 
 此应用可与原版共存；升级已安装的怀旧版会保留应用数据。设备会话已被服务器拒绝时，需要在应用内重新登录一次。
+
+## 0.3.35-r17 更新（2026-12-07）
+
+文件传输新增 Wi-Fi Direct。两端保持 WLAN 开启并打开文件传输页，即可在没有路由器时互传。同一设备同时可走局域网和直连时，按本次所选文件的总大小自动选路。小于 32 MiB 优先局域网，达到 32 MiB 优先直连。
 
 ## 0.3.35-r14 更新（2026-11-18）
 

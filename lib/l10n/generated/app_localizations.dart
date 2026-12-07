@@ -3265,6 +3265,24 @@ abstract class AppL10n {
   /// **'Open File transfer on both devices and connect them to the same Wi-Fi. If discovery is blocked, add the other device using its connection information.'**
   String get localTransferNearbyHint;
 
+  /// No description provided for @directConnecting.
+  ///
+  /// In en, this message translates to:
+  /// **'Connecting via Wi-Fi Direct…'**
+  String get directConnecting;
+
+  /// No description provided for @directPermissionHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Nearby device permission is needed for Wi-Fi Direct. LAN transfer is available.'**
+  String get directPermissionHint;
+
+  /// No description provided for @directUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'Wi-Fi Direct unavailable. Check Wi-Fi, Location and the other device’s transfer screen.'**
+  String get directUnavailable;
+
   /// No description provided for @localTransferNoDevices.
   ///
   /// In en, this message translates to:

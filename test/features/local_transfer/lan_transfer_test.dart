@@ -102,6 +102,150 @@ void main() {
     expect(condition(), isTrue);
   }
 
+  test(
+      'direct and LAN discovery of the same session retain two routes and one device',
+      () async {
+    final socket =
+        await RawDatagramSocket.bind(InternetAddress.loopbackIPv4, 0);
+    final port = socket.port;
+    socket.close();
+    final receiver = LanTransferEngine(
+      context: identities.first.context,
+      fingerprint: identities.first.fingerprint,
+      name: 'Receiver',
+      directory: Directory('${root.path}/dual-route'),
+      discoveryPort: port,
+      allowLoopback: true,
+    );
+    engines.add(receiver);
+    await receiver.start();
+    final id = identities.last.fingerprint;
+    final source =
+        await RawDatagramSocket.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(source.close);
+    void announce(int httpsPort, {bool direct = false}) {
+      source.send(
+          utf8.encode(jsonEncode({
+            'protocol': 'vocechat-lan-1',
+            'id': id,
+            'name': 'Sender',
+            'port': httpsPort,
+            if (direct) 'direct': 'hello',
+          })),
+          InternetAddress.loopbackIPv4,
+          port);
+    }
+
+    announce(51001);
+    await until(() => receiver.lanPeer(id) != null);
+    announce(51002, direct: true);
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    expect(receiver.directPeer(id), isNull);
+    receiver.setDirectRoute('127.0.0.1', 8, null);
+    announce(51002, direct: true);
+    await until(() => receiver.directPeer(id) != null);
+    expect(receiver.peers.single.port, 51002);
+    expect(receiver.lanPeer(id), isNull);
+    announce(51003);
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    expect(receiver.lanPeer(id), isNull);
+    receiver.addPeer(LanPeer(
+        fingerprint: id,
+        name: "Sender",
+        address: InternetAddress("192.168.1.2"),
+        port: 51003,
+        lastSeen: DateTime.now()));
+    expect(receiver.lanPeer(id)?.port, 51003);
+    expect(receiver.peers.single.port, 51002);
+  });
+
+  test(
+      'route choice uses total batch size, available paths and direct fallback',
+      () async {
+    final receiver = await engine(1);
+    final lan = receiver.selfAt(InternetAddress('192.168.1.2'));
+    final direct = receiver.selfAt(InternetAddress('192.168.49.1'));
+    final queue = OutgoingTransferQueue();
+    final half = OutgoingTransferQueue.directThresholdBytes ~/ 2;
+    queue.files.addAll([await file('a', half), await file('b', half - 1)]);
+    var attempts = 0;
+    Future<LanPeer?> connect() async {
+      attempts++;
+      return direct;
+    }
+
+    expect(await queue.choosePeer(findLan: () => lan, connectDirect: connect),
+        same(lan));
+    expect(attempts, 0);
+    expect(await queue.choosePeer(findLan: () => null, connectDirect: connect),
+        same(direct));
+    queue.files.add(await file('c', 1));
+    expect(await queue.choosePeer(findLan: () => lan, connectDirect: connect),
+        same(direct));
+    queue.files.add(await file('d', 1));
+    expect(await queue.choosePeer(findLan: () => lan, connectDirect: connect),
+        same(direct));
+    expect(await queue.choosePeer(findLan: () => lan, connectDirect: null),
+        same(lan));
+    expect(
+        await queue.choosePeer(
+            findLan: () => lan, connectDirect: () async => null),
+        same(lan));
+    expect(await queue.choosePeer(findLan: () => null, connectDirect: null),
+        isNull);
+  });
+
+  test('unconfirmed system invitation stops the batch before LAN fallback',
+      () async {
+    final peer = (await engine(1)).selfAt(InternetAddress.loopbackIPv4);
+    final queue = OutgoingTransferQueue();
+    queue.files
+        .add(await file('large', OutgoingTransferQueue.directThresholdBytes));
+    var lanLookups = 0;
+    await expectLater(
+        queue.choosePeer(
+          findLan: () {
+            lanLookups++;
+            return peer;
+          },
+          connectDirect: () async =>
+              throw const LanTransferException('rejected'),
+        ),
+        throwsA(isA<LanTransferException>()));
+    expect(lanLookups, 1);
+    expect(queue.files, hasLength(1));
+  });
+
+  test('direct sender binds its source and preserves TLS certificate pinning',
+      () async {
+    final sender = await engine(0);
+    final receiver = await engine(1, accept: (_) async => true);
+    final ip = InternetAddress.loopbackIPv4;
+    sender.setDirectRoute(ip.address, 8, null);
+    LanPeer target(String fingerprint) => LanPeer(
+        fingerprint: fingerprint,
+        name: 'direct',
+        address: ip,
+        port: receiver.port,
+        lastSeen: DateTime.now(),
+        directSource: ip);
+    final payload = await file('direct', 1024);
+    expect(await sender.verifyDirect(target(receiver.fingerprint)), isFalse);
+    receiver.setDirectRoute(ip.address, 8, null);
+    expect(await sender.verifyDirect(target(receiver.fingerprint)), isTrue);
+    expect(await sender.verifyDirect(target(sender.fingerprint)), isFalse);
+    await sender.sendFiles(target(sender.fingerprint), [payload]);
+    expect(receiver.received, isEmpty);
+    await sender.sendFiles(target(receiver.fingerprint), [payload]);
+    expect(sender.phase, LanTransferPhase.completed);
+    expect(await receiver.received.single.file.readAsBytes(),
+        await payload.readAsBytes());
+    sender.setDirectRoute(null, 0, null);
+    await sender.sendFiles(target(receiver.fingerprint), [payload]);
+    expect(sender.phase, LanTransferPhase.failed);
+    expect(receiver.received, hasLength(1));
+  });
+
   HttpClient client(LanTransferEngine receiver) =>
       HttpClient(context: SecurityContext(withTrustedRoots: false))
         ..badCertificateCallback = (cert, host, port) =>
