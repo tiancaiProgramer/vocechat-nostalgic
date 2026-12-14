@@ -17,6 +17,7 @@ import '../../../l10n/generated/app_localizations.dart';
 import '../../../legacy_ui/legacy_chrome.dart';
 import '../../messages/presentation/file_display_utils.dart';
 import '../data/lan_transfer.dart';
+import '../data/discovery_sessions.dart';
 import '../data/outgoing_transfer_queue.dart';
 import '../data/local_transfer_platform.dart';
 import '../../sharing/application/incoming_share_provider.dart';
@@ -39,7 +40,8 @@ class _LocalTransferScreenState extends ConsumerState<LocalTransferScreen>
   LanTransferEngine? _engine;
   LocalTransferIdentity? _identity;
   static const _direct = MethodChannel('chat.voce/wifi_direct');
-  Map<String, String> _nearby = {};
+  static final _sessions = DiscoverySessions();
+  Map<String, DiscoveryEntry> _nearby = {};
   String? _connecting;
   bool _pairing = false;
   String? _directHint;
@@ -61,8 +63,11 @@ class _LocalTransferScreenState extends ConsumerState<LocalTransferScreen>
       _direct.setMethodCallHandler((call) async {
         if (!mounted || _engine != engine) return;
         if (call.method == 'peers') {
-          setState(
-              () => _nearby = Map<String, String>.from(call.arguments as Map));
+          final records = Map<String, Map>.from(call.arguments as Map);
+          setState(() => _nearby = records.map((id, record) => MapEntry(id, (
+                name: record['name'] as String,
+                stamp: record['stamp'] as String?
+              ))));
         }
         if (call.method == 'route') {
           final route = call.arguments as Map?;
@@ -70,8 +75,12 @@ class _LocalTransferScreenState extends ConsumerState<LocalTransferScreen>
               route?['prefix'] as int? ?? 0, route?['owner'] as String?);
         }
       });
-      await _direct.invokeMethod(
-          'start', {'id': engine.fingerprint, 'name': engine.name});
+      await _direct.invokeMethod('start', {
+        'id': engine.fingerprint,
+        'stamp': engine.discoveryStamp,
+        'name': engine.name,
+        'visible': _discoveryWanted == true,
+      });
       if (mounted && _engine == engine) {
         await _direct.invokeMethod('visible', _discoveryWanted == true);
       }
@@ -130,6 +139,7 @@ class _LocalTransferScreenState extends ConsumerState<LocalTransferScreen>
       engine = LanTransferEngine(
         context: identity.context,
         fingerprint: identity.fingerprint,
+        discoveryStamp: _sessions.open(scope),
         name: identity.name,
         directory: Directory('${root.path}/local_transfers/$scope'),
         broadcasts: identity.broadcasts,
@@ -142,6 +152,7 @@ class _LocalTransferScreenState extends ConsumerState<LocalTransferScreen>
       await engine.start();
       engine.received.addAll(locations.received);
       if (!mounted || generation != _startGeneration) {
+        _sessions.close(engine.discoveryStamp);
         engine.dispose();
         return;
       }
@@ -150,6 +161,7 @@ class _LocalTransferScreenState extends ConsumerState<LocalTransferScreen>
       _identity = identity;
       _scope = scope;
       _locations = locations;
+      _nearby = {};
       _engine = engine;
       engine.addListener(_changed);
       unawaited(_startDirect(engine));
@@ -158,6 +170,7 @@ class _LocalTransferScreenState extends ConsumerState<LocalTransferScreen>
       });
       _setDiscoveryVisibility();
     } catch (_) {
+      _sessions.close(engine?.discoveryStamp);
       engine?.dispose();
       if (mounted && generation == _startGeneration) _error = 'network';
     } finally {
@@ -201,6 +214,7 @@ class _LocalTransferScreenState extends ConsumerState<LocalTransferScreen>
   void dispose() {
     ++_startGeneration;
     WidgetsBinding.instance.removeObserver(this);
+    _sessions.close(_engine?.discoveryStamp);
     _engine?.removeListener(_changed);
     _engine?.dispose();
     _releaseShare();
@@ -235,7 +249,7 @@ class _LocalTransferScreenState extends ConsumerState<LocalTransferScreen>
     try {
       await _direct
           .invokeMethod<void>('connect', id)
-          .timeout(const Duration(seconds: 45));
+          .timeout(const Duration(seconds: 70));
       final wait = Stopwatch()..start();
       while (mounted &&
           _engine == engine &&
@@ -300,20 +314,30 @@ class _LocalTransferScreenState extends ConsumerState<LocalTransferScreen>
     if (_picking || _connecting != null || _engine?.busy == true) return;
     setState(() => _picking = true);
     try {
-      final result = await FilePicker.platform.pickFiles(
-        allowMultiple: true,
-        withData: false,
-      );
-      if (result == null || !mounted) return;
-      if (result.files.length > 16 || result.files.any((f) => f.path == null)) {
+      final List<String?>? paths;
+      if (Platform.isAndroid) {
+        paths = await receivedFileExportChannel
+            .invokeListMethod<String>('pickTransferFiles');
+      } else {
+        paths =
+            (await FilePicker.platform.pickFiles(allowMultiple: true))?.paths;
+      }
+      if (paths == null || !mounted) return;
+      if (paths.isEmpty ||
+          paths.length > 16 ||
+          paths.any((path) => path == null)) {
         throw const FormatException();
       }
+      final files = paths.cast<String>().map(File.new).toList();
       setState(() {
         _selected.clear();
-        _selected.addAll(result.paths.whereType<String>().map(File.new));
+        _selected.addAll(files);
       });
     } catch (_) {
-      if (mounted) _message(AppL10n.of(context).localTransferFileError);
+      if (mounted) {
+        setState(_selected.clear);
+        _message(AppL10n.of(context).localTransferFileError);
+      }
     } finally {
       if (mounted) setState(() => _picking = false);
     }
@@ -584,10 +608,11 @@ class _LocalTransferScreenState extends ConsumerState<LocalTransferScreen>
       }
     });
     final offer = engine?.incoming;
-    final devices = {
-      for (final p in engine?.peers ?? <LanPeer>[]) p.fingerprint: p.name,
-      ..._nearby
-    };
+    final devices = visibleTransferDevices({
+      for (final p in engine?.peers ?? <LanPeer>[])
+        p.fingerprint: (name: p.name, stamp: p.stamp),
+      ..._nearby,
+    });
 
     return PopScope(
       canPop: engine?.busy != true,

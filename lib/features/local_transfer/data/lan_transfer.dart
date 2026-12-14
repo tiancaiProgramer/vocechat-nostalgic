@@ -56,6 +56,7 @@ class LanPeer {
     required this.lastSeen,
     this.manual = false,
     this.directSource,
+    this.stamp,
   });
   final String fingerprint, name;
   final InternetAddress address;
@@ -63,6 +64,7 @@ class LanPeer {
   final DateTime lastSeen;
   final bool manual;
   final InternetAddress? directSource;
+  final String? stamp;
   Uri get link => Uri(
         scheme: 'vocechat-transfer',
         host: address.address,
@@ -194,6 +196,7 @@ class LanTransferEngine extends ChangeNotifier {
     this.onActive,
     this.onReceived,
     this.discoveryPort = 53318,
+    this.discoveryStamp,
   }) : name = _alias(name);
   final SecurityContext context;
   final String fingerprint, name;
@@ -201,6 +204,7 @@ class LanTransferEngine extends ChangeNotifier {
   final List<InternetAddress> broadcasts;
   final bool allowLoopback;
   final int discoveryPort;
+  final String? discoveryStamp;
   final Future<bool> Function(LanIncomingOffer)? onIncoming;
   final Future<void> Function(bool active, int progress)? onActive;
   final Future<LanReceivedFile> Function(LanReceivedFile)? onReceived;
@@ -398,6 +402,7 @@ class LanTransferEngine extends ChangeNotifier {
   List<int> _announcement({String? direct}) => utf8.encode(
         jsonEncode({
           'protocol': 'vocechat-lan-1',
+          if (discoveryStamp != null) 'stamp': discoveryStamp,
           if (direct != null) 'direct': direct,
           'id': fingerprint,
           'name': name,
@@ -428,6 +433,7 @@ class LanTransferEngine extends ChangeNotifier {
       final peer = LanPeer(
         directSource: direct == null ? null : _directSource,
         fingerprint: value['id'],
+        stamp: value['stamp'] is String ? value['stamp'] as String : null,
         name: _alias(value['name']),
         address: packet.address,
         port: value['port'],

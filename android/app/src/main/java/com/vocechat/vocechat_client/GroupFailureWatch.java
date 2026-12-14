@@ -37,7 +37,31 @@ final class GroupFailureWatch {
         return () -> app.unregisterReceiver(receiver);
     }
 
+    interface Negotiation { void changed(boolean creating); }
+
+    static Runnable observeNegotiation(Context app, WifiP2pManager manager, Negotiation observer) {
+        if (Build.VERSION.SDK_INT >= 35) {
+            try { return Api35.observe(app, manager, observer); }
+            catch (RuntimeException e) { Log.d("VoceDirect", "Negotiation callbacks unavailable"); }
+        }
+        return null;
+    }
+
     private static final class Api35 {
+        static Runnable observe(Context app, WifiP2pManager manager, Negotiation observer) {
+            WifiP2pManager.WifiP2pListener listener = new WifiP2pManager.WifiP2pListener() {
+                public void onGroupCreating() { observer.changed(true); }
+                public void onGroupCreated(android.net.wifi.p2p.WifiP2pInfo info, android.net.wifi.p2p.WifiP2pGroup group) {
+                    observer.changed(false);
+                }
+                public void onGroupCreationFailed(int reason) { observer.changed(false); }
+                public void onGroupNegotiationRejectedByUser() { observer.changed(false); }
+                public void onGroupRemoved() { observer.changed(false); }
+            };
+            manager.registerWifiP2pListener(app.getMainExecutor(), listener);
+            return () -> manager.unregisterWifiP2pListener(listener);
+        }
+
         static Runnable start(Context app, WifiP2pManager manager, Failure failure) {
             WifiP2pManager.WifiP2pListener listener = new WifiP2pManager.WifiP2pListener() {
                 public void onGroupCreationFailed(int reason) {

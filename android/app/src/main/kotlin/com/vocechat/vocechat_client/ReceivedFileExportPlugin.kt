@@ -101,6 +101,7 @@ class ReceivedFileExportPlugin : FlutterPlugin, ActivityAware, PluginRegistry.Ac
     private val main = Handler(Looper.getMainLooper())
     private data class FolderChoice(val scope: String, val kind: String, val result: MethodChannel.Result)
     private var folderChoice: FolderChoice? = null
+    private var fileChoice: MethodChannel.Result? = null
 
     override fun onAttachedToEngine(binding: FlutterPlugin.FlutterPluginBinding) {
         storage = ReceivedFileStorage(binding.applicationContext)
@@ -113,6 +114,15 @@ class ReceivedFileExportPlugin : FlutterPlugin, ActivityAware, PluginRegistry.Ac
                 try {
                     val scope = call.argument<String>("scope")
                     when (call.method) {
+                        "pickTransferFiles" -> {
+                            if (fileChoice != null) { result.error("busy", "Picker already open", null); return@setMethodCallHandler }
+                            val activity = this.binding?.activity ?: throw IllegalStateException()
+                            val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*")
+                                .addCategory(Intent.CATEGORY_OPENABLE).putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+                            fileChoice = result
+                            try { activity.startActivityForResult(intent, PICK_REQUEST) }
+                            catch (error: Exception) { fileChoice = null; throw error }
+                        }
                         "save" -> if (folderChoice != null) result.error("busy", "Folder dialog is open", null)
                             else exporter!!.save(call.argument<String>("path"), result, scope, call.argument<String>("uri"))
                         "locations" -> async(result) { it.snapshot(scope!!) }
@@ -157,6 +167,7 @@ class ReceivedFileExportPlugin : FlutterPlugin, ActivityAware, PluginRegistry.Ac
     override fun onReattachedToActivityForConfigChanges(binding: ActivityPluginBinding) { onAttachedToActivity(binding) }
     override fun onDetachedFromActivity() {
         detach(); exporter?.cancelPending()
+        fileChoice?.success(null); fileChoice = null
         folderChoice?.result?.success(null)
         folderChoice = null
     }
@@ -176,6 +187,16 @@ class ReceivedFileExportPlugin : FlutterPlugin, ActivityAware, PluginRegistry.Ac
         }
     }
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?): Boolean {
+        if (requestCode == PICK_REQUEST) {
+            val reply = fileChoice ?: return false
+            fileChoice = null
+            val context = binding?.activity?.applicationContext
+            if (resultCode == Activity.RESULT_CANCELED) reply.success(null)
+            else if (data == null || context == null || resultCode != Activity.RESULT_OK)
+                reply.error("selection", "Invalid selection", null)
+            else async(reply) { TransferFileSelection.copy(context, data) }
+            return true
+        }
         if (requestCode == FOLDER_REQUEST) {
             val choice = folderChoice ?: return false
             folderChoice = null
@@ -189,6 +210,7 @@ class ReceivedFileExportPlugin : FlutterPlugin, ActivityAware, PluginRegistry.Ac
         return requestCode == REQUEST && exporter?.onResult(resultCode, data) == true
     }
     companion object {
+        private const val PICK_REQUEST = 0x56F3
         private const val REQUEST = 0x56F1
         private const val FOLDER_REQUEST = 0x56F2
     }

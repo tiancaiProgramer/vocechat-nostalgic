@@ -32,7 +32,7 @@ internal class IncomingShareBridge(context: Context, messenger: BinaryMessenger)
     private val requests = linkedMapOf<String, Request>()
     private var disposed = false
     private data class Entry(val uri: Uri, val name: String, val mime: String, val size: Long) {
-        fun metadata() = mapOf("path" to "", "name" to name, "mime" to mime, "size" to size)
+        fun metadata() = mapOf("path" to "", "name" to name, "mime" to mime, "size" to size.coerceAtLeast(0))
     }
     private class Request(val id: String, val intent: Intent) {
         val cancelled = AtomicBoolean(false)
@@ -78,13 +78,13 @@ internal class IncomingShareBridge(context: Context, messenger: BinaryMessenger)
                 if (uri.scheme != "content" || uri.authority?.startsWith(app.packageName) == true) throw IOException()
                 val mime = app.contentResolver.getType(uri).orEmpty()
                 var name = ""
-                var size = 0L
+                var size = -1L
                 app.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { cursor ->
                     if (cursor.moveToFirst()) {
                         val n = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
                         val s = cursor.getColumnIndex(OpenableColumns.SIZE)
                         if (n >= 0) name = cursor.getString(n).orEmpty()
-                        if (s >= 0 && !cursor.isNull(s)) size = cursor.getLong(s).coerceAtLeast(0)
+                        if (s >= 0 && !cursor.isNull(s)) size = cursor.getLong(s)
                     }
                 }
                 name = name.substringAfterLast('/').substringAfterLast('\\').replace(Regex("[\\p{Cntrl}]"), "_").take(160)
@@ -132,7 +132,9 @@ internal class IncomingShareBridge(context: Context, messenger: BinaryMessenger)
                             }
                         }
                     } ?: throw IOException()
-                    if (size == 0L) throw IOException()
+                    if (mode == "transfer") {
+                        if (entry.size >= 0 && size != entry.size) throw IOException()
+                    } else if (size == 0L) throw IOException()
                     total += size
                     files.add(mapOf("path" to outputFile.absolutePath, "name" to entry.name, "mime" to entry.mime, "size" to size))
                 }

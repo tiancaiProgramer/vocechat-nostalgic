@@ -2,7 +2,7 @@ name: vocechat_client
 description: "VoceChat cross-platform client"
 publish_to: 'none'
 
-version: 0.3.35-r17+3138
+version: 0.3.35-r25+3146
 
 environment:
   sdk: ^3.6.0

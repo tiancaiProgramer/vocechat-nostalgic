@@ -65,11 +65,14 @@ class IncomingShareBridgeTest {
         val bytes = byteArrayOf(71, 73, 70, 56, 57, 97, 1, 2, 3)
         original.writeBytes(bytes)
         val uri = Uri.parse("content://incoming.test/sticker")
+        var declaredSize: Long? = null
         val provider = object : ContentProvider() {
             override fun onCreate() = true
             override fun getType(uri: Uri) = "image/gif"
             override fun query(uri: Uri, projection: Array<out String>?, selection: String?, args: Array<out String>?, order: String?): Cursor =
-                MatrixCursor(arrayOf(OpenableColumns.DISPLAY_NAME)).apply { addRow(arrayOf("../../safe.gif")) }
+                MatrixCursor(arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE)).apply {
+                    addRow(arrayOf<Any?>("../../safe.gif", declaredSize))
+                }
             override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor = ParcelFileDescriptor.open(original, ParcelFileDescriptor.MODE_READ_ONLY)
             override fun insert(uri: Uri, values: ContentValues?): Uri? = null
             override fun delete(uri: Uri, selection: String?, args: Array<out String>?) = 0
@@ -118,6 +121,13 @@ class IncomingShareBridgeTest {
             messenger.invoke("ack", mapOf("id" to transfer["id"]))
             waitUntil { !importedLarge.exists() }
             assertTrue(original.exists())
+            declaredSize = original.length()
+            bridge.receive(intent)
+            val selected = awaitPacket(messenger)
+            original.writeBytes(bytes)
+            val incomplete = messenger.invoke("prepare", mapOf("id" to selected["id"], "mode" to "transfer")) as Map<*, *>
+            assertEquals("unreadable", incomplete["error"])
+            assertFalse(File(app.cacheDir, "incoming-shares/${selected["id"]}").exists())
         } finally { bridge.dispose(); original.delete() }
     }
 

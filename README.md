@@ -2,15 +2,21 @@
 
 新版 VoceChat 功能底座，保留旧版 Android 页面风格。
 
-当前版本：**0.3.35-r17**（内部构建号 3138）。Android 应用 ID：`com.privoce.vocechatclient.legacyui`。
+当前版本为 **0.3.35-r25**（内部构建号 3146），Android 应用 ID 为 `com.privoce.vocechatclient.legacyui`。
 
 后续对外版本使用 `-rN` 依次递增，内部构建号继续递增；见[版本命名规则](docs/versioning.md)。
 
 ## 安装
 
-从 [r17 发行版](https://github.com/tiancaiProgramer/vocechat-nostalgic/releases/tag/v0.3.35-r17) 下载 ARM64 APK。操作和实测范围见 [r17 发布说明](docs/releases/0.3.35-r17.md)。支持 Android 7.0 及以上版本。
+从 [r25 发行版](https://github.com/tiancaiProgramer/vocechat-nostalgic/releases/tag/v0.3.35-r25) 下载 ARM64 APK。操作和实测范围见 [r25 发布说明](docs/releases/0.3.35-r25.md)。支持 Android 7.0 及以上版本。
 
 此应用可与原版共存；升级已安装的怀旧版会保留应用数据。设备会话已被服务器拒绝时，需要在应用内重新登录一次。
+
+## 0.3.35-r25 更新（2026-12-14）
+
+- 改进小米 15 和 MIX Fold 3 主动发起 Wi-Fi Direct 的流程，减少连接超时。无路由器双向互传已通过实机验证。
+- 减少重进快传时的重复设备，改进 Android 文件选择和系统分享到快传的兼容性。
+- 两台手机都可能弹出系统邀请。请分别确认设备名称，再核对六位校验码。详见[文件传输说明](docs/local-file-transfer.md)。
 
 ## 0.3.35-r17 更新（2026-12-07）
 
